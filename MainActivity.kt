@@ -59,6 +59,11 @@ data class RulerLine(
     var color: Int
 )
 
+data class CrossingKey(
+    val vId: Int,
+    val hId: Int
+)
+
 data class CrossingState(
     var visible: Boolean = true,
     var offsetX: Float = 14f,
@@ -251,7 +256,7 @@ class OverlayService : Service() {
             },
             "+ Halo" to {
                 val haloColor = prefs.getInt("color_halo", Color.parseColor("#FFEA00"))
-                val offset = (canvasView.haloCount() * 45f)
+                val offset = canvasView.haloCount() * 45f
                 val halo = SpotHalo(
                     x = (screenW * 0.5f + offset).coerceAtMost(screenW - 150f),
                     y = (screenH * 0.5f + offset).coerceAtMost(screenH - 150f),
@@ -392,7 +397,7 @@ prefs.edit()
 .apply()
 canvasView.baseW = newW
 canvasView.baseH = newH
-for (line in canvasView.getLinesList()) {
+for (line in canvasView.lines) {
 line.color = if (line.isHorizontal) chosenH else chosenV
 }
 canvasView.invalidate()
@@ -420,7 +425,7 @@ super.onDestroy()
 }
 class RulerCanvasView(context: Context) : View(context) {
 companion object {
-val COLOR_PALETTE: LinkedHashMap<String, Int> = linkedMapOf(
+val COLOR_PALETTE = linkedMapOf(
 "Rouge" to Color.parseColor("#FF1744"),
 "Cyan" to Color.parseColor("#00E5FF"),
 "Vert Fluo" to Color.parseColor("#00E676"),
@@ -437,9 +442,9 @@ val COLOR_PALETTE: LinkedHashMap<String, Int> = linkedMapOf(
 "Noir" to Color.parseColor("#111111")
 )
 }
-private val lines = ArrayList()
-private val halos = ArrayList()
-private val crossings = HashMap<Long, CrossingState>()
+val lines = mutableListOf(RulerLine(0, true, 0f, 0)).apply { clear() }
+private val halos = mutableListOf(SpotHalo(0f, 0f, 0f, 0)).apply { clear() }
+private val crossings = mutableMapOf(CrossingKey(0, 0) to CrossingState()).apply { clear() }
 var selectedLine: RulerLine? = null
 var selectedHalo: SpotHalo? = null
 var showArrows = true
@@ -447,20 +452,17 @@ var baseW = 1080
 var baseH = 2400
 var screenW = 1080
 var screenH = 2400
-// Position amovible du pavé de flèches 1px
 private var arrowPadX = 540f
 private var arrowPadY = 1200f
-// États d'interaction
 private enum class DragMode {
 NONE, LINE, BADGE, HALO_MOVE, HALO_RESIZE, ARROW_PAD
 }
 private var dragMode = DragMode.NONE
-private var activeCrossingKey: Long? = null
+private var activeCrossingKey: CrossingKey? = null
 private var dragStartX = 0f
 private var dragStartY = 0f
 private var initialOffsetX = 0f
 private var initialOffsetY = 0f
-// Détection double-tap
 private var lastTapTime = 0L
 private var lastTapX = 0f
 private var lastTapY = 0f
@@ -470,7 +472,6 @@ arrowPadY = screenH * 0.72f
 }
 fun addLine(line: RulerLine) { lines.add(line) }
 fun lineCount(): Int = lines.size
-fun getLinesList(): List = lines
 fun addHalo(halo: SpotHalo) { halos.add(halo) }
 fun haloCount(): Int = halos.size
 fun removeSelectedOrLast() {
@@ -483,29 +484,18 @@ return
 val selLine = selectedLine
 if (selLine != null) {
 lines.remove(selLine)
-crossings.keys.removeAll { key ->
-val vId = (key shr 32).toInt()
-val hId = key.toInt()
-vId == selLine.id || hId == selLine.id
-}
+crossings.keys.removeAll { it.vId == selLine.id || it.hId == selLine.id }
 selectedLine = lines.lastOrNull()
 } else if (halos.isNotEmpty()) {
 halos.removeAt(halos.lastIndex)
 } else if (lines.isNotEmpty()) {
 val removed = lines.removeAt(lines.lastIndex)
-crossings.keys.removeAll { key ->
-val vId = (key shr 32).toInt()
-val hId = key.toInt()
-vId == removed.id || hId == removed.id
+crossings.keys.removeAll { it.vId == removed.id || it.hId == removed.id }
 }
 }
-}
-private fun crossingKey(vId: Int, hId: Int): Long = (vId.toLong() shl 32) or (hId.toLong() and 0xffffffffL)
 private fun getCrossingState(vId: Int, hId: Int): CrossingState {
-val key = crossingKey(vId, hId)
-return crossings.getOrPut(key) { CrossingState() }
+return crossings.getOrPut(CrossingKey(vId, hId)) { CrossingState() }
 }
-// Paints
 private val linePaint = Paint().apply {
 strokeWidth = 1f
 isAntiAlias = false
@@ -582,20 +572,23 @@ val txtX = "X:$sx "
 val txtY = "Y:$sy"
 val totalW = tagTextPaint.measureText(txtX) + tagTextPaint.measureText(txtY) + 20f
 val boxH = 36f
-val drawX = (v.pos + state.offsetX).coerceIn(6f, (width - totalW - 6f).coerceAtLeast(6f))
-val drawY = (h.pos + state.offsetY).coerceIn(6f, (height - boxH - 6f).coerceAtLeast(6f))
+val maxX = (width.toFloat() - totalW - 6f).coerceAtLeast(6f)
+val maxY = (height.toFloat() - boxH - 6f).coerceAtLeast(6f)
+val drawX = (v.pos + state.offsetX).coerceIn(6f, maxX)
+val drawY = (h.pos + state.offsetY).coerceIn(6f, maxY)
 return RectF(drawX, drawY, drawX + totalW, drawY + boxH)
+}
+private fun distance(x1: Float, y1: Float, x2: Float, y2: Float): Float {
+return hypot((x1 - x2).toDouble(), (y1 - y2).toDouble()).toFloat()
 }
 override fun onDraw(canvas: Canvas) {
 super.onDraw(canvas)
-// 1. Dessiner les Halos flous ("overlay sur l'overlay")
 for (halo in halos) {
 val r = halo.radius
 val c = halo.color
 val rComp = Color.red(c)
 val gComp = Color.green(c)
 val bComp = Color.blue(c)
-// Dégradé radial doux : centre léger, anneau lumineux flou, bord extérieur qui s'estompe à 0
 val shader = RadialGradient(
 halo.x,
 halo.y,
@@ -613,7 +606,6 @@ Shader.TileMode.CLAMP
 haloPaint.shader = shader
 canvas.drawCircle(halo.x, halo.y, r, haloPaint)
 haloPaint.shader = null
-// Poignée de redimensionnement sur le bord droit si le halo est sélectionné ou tactile actif
 if (showArrows) {
 val handleX = halo.x + r * 0.78f
 val handleY = halo.y
@@ -624,7 +616,6 @@ canvas.drawCircle(handleX, handleY, 16f, btnStrokePaint)
 }
 }
 }
-// 2. Dessiner les lignes de mesure
 for (line in lines) {
 if (line == selectedLine && showArrows) {
 selectedLineGlowPaint.color = Color.argb(
@@ -646,14 +637,12 @@ canvas.drawLine(0f, line.pos, width.toFloat(), line.pos, linePaint)
 canvas.drawLine(line.pos, 0f, line.pos, height.toFloat(), linePaint)
 }
 }
-// 3. Dessiner les croisements et bulles de coordonnées choisies
 for (v in lines) {
 if (v.isHorizontal) continue
 for (h in lines) {
 if (!h.isHorizontal) continue
 val state = getCrossingState(v.id, h.id)
 if (!state.visible) {
-// Petit repère discret pour pouvoir double-taper dessus et réactiver
 canvas.drawCircle(v.pos, h.pos, 7f, hiddenDotPaint)
 continue
 }
@@ -663,10 +652,9 @@ val sy = (h.pos * baseH / screenH.toFloat()).toInt()
 val txtX = "X:$sx "
 val txtY = "Y:$sy"
 val wX = tagTextPaint.measureText(txtX)
-// Trait fin reliant le croisement à la bulle si elle a été déplacée
 val closestX = v.pos.coerceIn(rect.left, rect.right)
 val closestY = h.pos.coerceIn(rect.top, rect.bottom)
-if (hypot((closestX - v.pos).toDouble(), (closestY - h.pos).toDouble()) > 12.0) {
+if (distance(closestX, closestY, v.pos, h.pos) > 12f) {
 canvas.drawLine(v.pos, h.pos, closestX, closestY, tetherPaint)
 }
 canvas.drawCircle(v.pos, h.pos, 3.5f, tagBorderPaint)
@@ -678,14 +666,14 @@ tagTextPaint.color = h.color
 canvas.drawText(txtY, rect.left + 10f + wX, rect.top + 25f, tagTextPaint)
 }
 }
-// 4. Pavé de flèches 1px amovible
 if (!showArrows) return
 selectedLine?.let { line ->
-val cx = arrowPadX.coerceIn(110f, (width - 110f).coerceAtLeast(110f))
-val cy = arrowPadY.coerceIn(110f, (height - 110f).coerceAtLeast(110f))
+val maxPadX = (width.toFloat() - 110f).coerceAtLeast(110f)
+val maxPadY = (height.toFloat() - 110f).coerceAtLeast(110f)
+val cx = arrowPadX.coerceIn(110f, maxPadX)
+val cy = arrowPadY.coerceIn(110f, maxPadY)
 arrowPadX = cx
 arrowPadY = cy
-// Poignée centrale pour déplacer le pavé de flèches
 canvas.drawCircle(cx, cy, 24f, btnPaint)
 canvas.drawCircle(cx, cy, 24f, btnStrokePaint)
 canvas.drawText("✥", cx, cy + 9f, gripPaint)
@@ -721,13 +709,11 @@ val y = event.y
 when (event.action) {
 MotionEvent.ACTION_DOWN -> {
 val now = SystemClock.uptimeMillis()
-val isDoubleTap = (now - lastTapTime < 320L) && (hypot((x - lastTapX).toDouble(), (y - lastTapY).toDouble()) < 65.0)
+val isDoubleTap = (now - lastTapTime < 320L) && (distance(x, y, lastTapX, lastTapY) < 65f)
 lastTapTime = now
 lastTapX = x
 lastTapY = y
-// A. Double-tap : activer/désactiver coordonnées d'un croisement ou changer couleur d'un halo
 if (isDoubleTap) {
-// 1) Double-tap sur une bulle visible -> masquer
 for (v in lines) {
 if (v.isHorizontal) continue
 for (h in lines) {
@@ -744,12 +730,11 @@ return true
 }
 }
 }
-// 2) Double-tap près d'un croisement -> basculer affichage
 for (v in lines) {
 if (v.isHorizontal) continue
 for (h in lines) {
 if (!h.isHorizontal) continue
-if (hypot((x - v.pos).toDouble(), (y - h.pos).toDouble()) < 65.0) {
+if (distance(x, y, v.pos, h.pos) < 65f) {
 val state = getCrossingState(v.id, h.id)
 state.visible = !state.visible
 dragMode = DragMode.NONE
@@ -758,10 +743,9 @@ return true
 }
 }
 }
-// 3) Double-tap dans un halo -> changer sa couleur
 for (i in halos.indices.reversed()) {
 val halo = halos[i]
-if (hypot((x - halo.x).toDouble(), (y - halo.y).toDouble()) <= halo.radius * 0.85) {
+if (distance(x, y, halo.x, halo.y) <= halo.radius * 0.85f) {
 halo.color = cycleColor(halo.color)
 selectedHalo = halo
 selectedLine = null
@@ -771,13 +755,11 @@ return true
 }
 }
 }
-// B. Pavé de flèches 1px amovible
 if (showArrows) {
 selectedLine?.let { line ->
 val cx = arrowPadX
 val cy = arrowPadY
-// Poignée centrale pour déplacer les flèches
-if (hypot((x - cx).toDouble(), (y - cy).toDouble()) < 42.0) {
+if (distance(x, y, cx, cy) < 42f) {
 dragMode = DragMode.ARROW_PAD
 dragStartX = x
 dragStartY = y
@@ -786,27 +768,26 @@ initialOffsetY = arrowPadY
 return true
 }
 if (line.isHorizontal) {
-if (hypot((x - cx).toDouble(), (y - (cy - 72f)).toDouble()) < 50.0) {
+if (distance(x, y, cx, cy - 72f) < 50f) {
 line.pos = (line.pos - 1f).coerceAtLeast(0f)
 invalidate(); return true
 }
-if (hypot((x - cx).toDouble(), (y - (cy + 72f)).toDouble()) < 50.0) {
+if (distance(x, y, cx, cy + 72f) < 50f) {
 line.pos = (line.pos + 1f).coerceAtMost(height.toFloat())
 invalidate(); return true
 }
 } else {
-if (hypot((x - (cx - 72f)).toDouble(), (y - cy).toDouble()) < 50.0) {
+if (distance(x, y, cx - 72f, cy) < 50f) {
 line.pos = (line.pos - 1f).coerceAtLeast(0f)
 invalidate(); return true
 }
-if (hypot((x - (cx + 72f)).toDouble(), (y - cy).toDouble()) < 50.0) {
+if (distance(x, y, cx + 72f, cy) < 50f) {
 line.pos = (line.pos + 1f).coerceAtMost(width.toFloat())
 invalidate(); return true
 }
 }
 }
 }
-// C. Glisser une bulle de coordonnées visible
 for (v in lines) {
 if (v.isHorizontal) continue
 for (h in lines) {
@@ -817,7 +798,7 @@ val rect = computeBadgeRect(v, h, state)
 val expanded = RectF(rect.left - 12f, rect.top - 12f, rect.right + 12f, rect.bottom + 12f)
 if (expanded.contains(x, y)) {
 dragMode = DragMode.BADGE
-activeCrossingKey = crossingKey(v.id, h.id)
+activeCrossingKey = CrossingKey(v.id, h.id)
 dragStartX = x
 dragStartY = y
 initialOffsetX = state.offsetX
@@ -826,13 +807,12 @@ return true
 }
 }
 }
-// D. Poignée de redimensionnement d'un Halo
 if (showArrows) {
 for (i in halos.indices.reversed()) {
 val halo = halos[i]
 val handleX = halo.x + halo.radius * 0.78f
 val handleY = halo.y
-if (hypot((x - handleX).toDouble(), (y - handleY).toDouble()) < 45.0) {
+if (distance(x, y, handleX, handleY) < 45f) {
 selectedHalo = halo
 selectedLine = null
 dragMode = DragMode.HALO_RESIZE
@@ -841,7 +821,6 @@ return true
 }
 }
 }
-// E. Sélection / déplacement d'une ligne de règle
 var hitLine: RulerLine? = null
 var minDist = 999f
 for (line in lines) {
@@ -858,10 +837,9 @@ dragMode = DragMode.LINE
 invalidate()
 return true
 }
-// F. Sélection / déplacement d'un Halo
 for (i in halos.indices.reversed()) {
 val halo = halos[i]
-if (hypot((x - halo.x).toDouble(), (y - halo.y).toDouble()) <= halo.radius * 0.85) {
+if (distance(x, y, halo.x, halo.y) <= halo.radius * 0.85f) {
 selectedHalo = halo
 selectedLine = null
 dragMode = DragMode.HALO_MOVE
@@ -873,7 +851,6 @@ invalidate()
 return true
 }
 }
-// G. Désélection si appui dans le vide
 selectedLine = null
 selectedHalo = null
 dragMode = DragMode.NONE
@@ -894,7 +871,6 @@ val key = activeCrossingKey
 if (key != null) {
 val state = crossings[key]
 if (state != null) {
-// Limite le déplacement à ±240px autour du croisement pour rester proche
 state.offsetX = (initialOffsetX + (x - dragStartX)).coerceIn(-240f, 240f)
 state.offsetY = (initialOffsetY + (y - dragStartY)).coerceIn(-240f, 240f)
 invalidate()
@@ -903,8 +879,10 @@ invalidate()
 return true
 }
 DragMode.ARROW_PAD -> {
-arrowPadX = (initialOffsetX + (x - dragStartX)).coerceIn(110f, (width - 110f).coerceAtLeast(110f))
-arrowPadY = (initialOffsetY + (y - dragStartY)).coerceIn(110f, (height - 110f).coerceAtLeast(110f))
+val maxPadX = (width.toFloat() - 110f).coerceAtLeast(110f)
+val maxPadY = (height.toFloat() - 110f).coerceAtLeast(110f)
+arrowPadX = (initialOffsetX + (x - dragStartX)).coerceIn(110f, maxPadX)
+arrowPadY = (initialOffsetY + (y - dragStartY)).coerceIn(110f, maxPadY)
 invalidate()
 return true
 }
@@ -918,7 +896,7 @@ return true
 }
 DragMode.HALO_RESIZE -> {
 selectedHalo?.let {
-val dist = hypot((x - it.x).toDouble(), (y - it.y).toDouble()).toFloat()
+val dist = distance(x, y, it.x, it.y)
 it.radius = (dist / 0.78f).coerceIn(50f, 650f)
 invalidate()
 }
