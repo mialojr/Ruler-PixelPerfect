@@ -73,6 +73,8 @@ data class CrossingState(
     var offsetY: Float = -46f
 )
 
+data class RulerPoint(var x: Float, var y: Float, var visible: Boolean = true)
+
 data class SpotHalo(
     var x: Float,
     var y: Float,
@@ -169,9 +171,6 @@ class OverlayService : Service() {
 
     private fun setupCanvas() {
         canvasView = RulerCanvasView(this)
-        canvasView.haloStrength = prefs.getInt("halo_strength", 30)
-        canvasView.spotlightEnabled = prefs.getBoolean("spotlight_enabled", false)
-        canvasView.spotlightStrength = prefs.getInt("spotlight_strength", 25)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -216,7 +215,6 @@ class OverlayService : Service() {
             btn.text = "Tactile: OFF"
             btn.background = createRoundedBg(Color.parseColor("#66475569"), 20f)
         }
-        canvasParams.alpha = if (isUnderneathTouchOn && Build.VERSION.SDK_INT >= 31) 0.8f else 1f
         wm.updateViewLayout(canvasView, canvasParams)
         canvasView.showArrows = !isUnderneathTouchOn
         canvasView.invalidate()
@@ -302,6 +300,9 @@ class OverlayService : Service() {
                 canvasView.selectedLine = null
                 canvasView.selectedHalo = halo
                 canvasView.invalidate()
+            },
+            "+ Point" to {
+                canvasView.addPoint()
             },
             "-" to {
                 canvasView.removeSelectedOrLast()
@@ -456,31 +457,6 @@ class OverlayService : Service() {
         layout.addView(lblHalo)
         layout.addView(spinHalo)
 
-        fun addSlider(label: String, maximum: Int, initial: Int): SeekBar {
-            val caption = TextView(this)
-            layout.addView(caption)
-            return SeekBar(this).apply {
-                max = maximum
-                progress = initial.coerceIn(0, maximum)
-                caption.text = "$label : $progress %"
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                        caption.text = "$label : $value %"
-                    }
-                    override fun onStartTrackingTouch(bar: SeekBar?) {}
-                    override fun onStopTrackingTouch(bar: SeekBar?) {}
-                })
-                layout.addView(this)
-            }
-        }
-        val haloStrength = addSlider("Intensité des halos", 100, canvasView.haloStrength)
-        val spotlight = Switch(this).apply {
-            text = "Assombrir autour des halos"
-            isChecked = canvasView.spotlightEnabled
-        }
-        layout.addView(spotlight)
-        val spotlightStrength = addSlider("Assombrissement", 80, canvasView.spotlightStrength)
-
         val dialog = AlertDialog.Builder(this)
             .setTitle("Paramètres de précision")
             .setView(scroll)
@@ -500,14 +476,8 @@ class OverlayService : Service() {
                     .putInt("color_h", chosenH)
                     .putInt("color_v", chosenV)
                     .putInt("color_halo", chosenHalo)
-                    .putInt("halo_strength", haloStrength.progress)
-                    .putBoolean("spotlight_enabled", spotlight.isChecked)
-                    .putInt("spotlight_strength", spotlightStrength.progress)
                     .apply()
 
-                canvasView.haloStrength = haloStrength.progress
-                canvasView.spotlightEnabled = spotlight.isChecked
-                canvasView.spotlightStrength = spotlightStrength.progress
                 canvasView.baseW = newW
                 canvasView.baseH = newH
                 for (line in canvasView.lines) {
@@ -579,16 +549,22 @@ class RulerCanvasView(context: Context) : View(context) {
     private val halos = mutableListOf<SpotHalo>().apply { clear() }
     private val crossings = mutableMapOf<CrossingKey, CrossingState>()
 
+    private val points = mutableListOf<RulerPoint>()
+    private var selectedPoint: RulerPoint? = null
     var selectedLine: RulerLine? = null
+        set(value) { field = value; if (value != null) selectedPoint = null }
     var selectedHalo: SpotHalo? = null
-    var showArrows = true
-    var haloStrength = 30
-    var spotlightEnabled = false
-    var spotlightStrength = 25
-    private val shadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        set(value) { field = value; if (value != null) selectedPoint = null }
+
+    fun addPoint() {
+        val point = RulerPoint(screenW * 0.5f, screenH * 0.5f)
+        points.add(point)
+        selectedLine = null
+        selectedHalo = null
+        selectedPoint = point
+        invalidate()
     }
+    var showArrows = true
     var baseW = 1080
     var baseH = 2400
     var screenW = 1080
@@ -598,7 +574,7 @@ class RulerCanvasView(context: Context) : View(context) {
     private var arrowPadY = 1200f
 
     private enum class DragMode {
-        NONE, LINE, BADGE, HALO_MOVE, HALO_RESIZE, ARROW_PAD
+        NONE, LINE, BADGE, HALO_MOVE, HALO_RESIZE, ARROW_PAD, POINT
     }
 
     private var dragMode = DragMode.NONE
@@ -629,6 +605,7 @@ class RulerCanvasView(context: Context) : View(context) {
     fun haloCount(): Int = halos.size
 
     fun removeSelectedOrLast() {
+        selectedPoint?.let { points.remove(it); selectedPoint = null; return }
         val selHalo = selectedHalo
         if (selHalo != null) {
             halos.remove(selHalo)
@@ -641,6 +618,8 @@ class RulerCanvasView(context: Context) : View(context) {
             lines.remove(selLine)
             crossings.keys.removeAll { it.vId == selLine.id || it.hId == selLine.id }
             selectedLine = lines.lastOrNull()
+        } else if (points.isNotEmpty()) {
+            points.removeAt(points.lastIndex)
         } else if (halos.isNotEmpty()) {
             halos.removeAt(halos.lastIndex)
         } else if (lines.isNotEmpty()) {
@@ -650,7 +629,7 @@ class RulerCanvasView(context: Context) : View(context) {
     }
 
     private fun getCrossingState(vId: Int, hId: Int): CrossingState {
-        return crossings.getOrPut(CrossingKey(vId, hId)) { CrossingState() }
+        return crossings.getOrPut(CrossingKey(vId, hId)) { CrossingState(visible = vId == 2 && hId == 1) }
     }
 
     private val linePaint = Paint().apply {
@@ -756,23 +735,6 @@ class RulerCanvasView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        if (spotlightEnabled && spotlightStrength > 0 && halos.isNotEmpty()) {
-            val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
-            shadePaint.color = Color.argb(spotlightStrength.coerceIn(0, 80) * 255 / 100, 0, 0, 0)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shadePaint)
-            for (halo in halos) {
-                val radius = halo.radius.coerceAtLeast(1f)
-                cutPaint.shader = RadialGradient(
-                    halo.x, halo.y, radius * 1.18f,
-                    intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
-                    floatArrayOf(0f, 0.85f, 1f), Shader.TileMode.CLAMP
-                )
-                canvas.drawCircle(halo.x, halo.y, radius * 1.18f, cutPaint)
-            }
-            cutPaint.shader = null
-            canvas.restoreToCount(layer)
-        }
-
         for (halo in halos) {
             val r = halo.radius
             val c = halo.color
@@ -785,13 +747,13 @@ class RulerCanvasView(context: Context) : View(context) {
                 halo.y,
                 r,
                 intArrayOf(
-                    Color.argb(0 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
-                    Color.argb(20 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
-                    Color.argb(85 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
-                    Color.argb(25 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
+                    Color.argb(28, rComp, gComp, bComp),
+                    Color.argb(55, rComp, gComp, bComp),
+                    Color.argb(150, rComp, gComp, bComp),
+                    Color.argb(45, rComp, gComp, bComp),
                     Color.argb(0, rComp, gComp, bComp)
                 ),
-                floatArrayOf(0f, 0.40f, 0.70f, 0.88f, 1f),
+                floatArrayOf(0f, 0.58f, 0.78f, 0.91f, 1f),
                 Shader.TileMode.CLAMP
             )
             haloPaint.shader = shader
@@ -845,7 +807,6 @@ class RulerCanvasView(context: Context) : View(context) {
 
                 val state = getCrossingState(v.id, h.id)
                 if (!state.visible) {
-                    canvas.drawCircle(v.pos, h.pos, 7f, hiddenDotPaint)
                     continue
                 }
 
@@ -873,7 +834,31 @@ class RulerCanvasView(context: Context) : View(context) {
             }
         }
 
+        for (point in points) {
+            val paint = haloHandlePaint
+            paint.color = Color.WHITE
+            canvas.drawCircle(point.x, point.y, 7f, paint)
+            if (point.visible) {
+                val text = "X:${(point.x * baseW / screenW).toInt()} Y:${(point.y * baseH / screenH).toInt()}"
+                val w = tagTextPaint.measureText(text) + 20f
+                val x = (point.x + 14f).coerceIn(0f, (width - w).coerceAtLeast(0f))
+                val y = (point.y - 46f).coerceIn(0f, (height - 36f).coerceAtLeast(0f))
+                val rect = RectF(x, y, x + w, y + 36f)
+                canvas.drawRoundRect(rect, 10f, 10f, tagBgPaint)
+                tagTextPaint.color = Color.WHITE
+                canvas.drawText(text, x + 10f, y + 25f, tagTextPaint)
+            }
+        }
         if (!showArrows) return
+        selectedPoint?.let {
+            val cx = arrowPadX.coerceIn(110f, (width - 110f).coerceAtLeast(110f))
+            val cy = arrowPadY.coerceIn(110f, (height - 110f).coerceAtLeast(110f))
+            arrowPadX = cx; arrowPadY = cy
+            for ((dx, dy, symbol) in listOf(Triple(0f,0f,"✥"), Triple(-72f,0f,"◀"), Triple(72f,0f,"▶"), Triple(0f,-72f,"▲"), Triple(0f,72f,"▼"))) {
+                canvas.drawCircle(cx + dx, cy + dy, if (dx == 0f && dy == 0f) 24f else 35f, btnPaint)
+                canvas.drawText(symbol, cx + dx, cy + dy + 11f, arrowPaint)
+            }
+        }
 
         selectedLine?.let { line ->
             val maxPadX = (width.toFloat() - 110f).coerceAtLeast(110f)
@@ -932,6 +917,34 @@ class RulerCanvasView(context: Context) : View(context) {
                 lastTapX = x
                 lastTapY = y
 
+                if (selectedPoint != null && showArrows) {
+                    val point = selectedPoint!!
+                    if (distance(x,y,arrowPadX,arrowPadY) < 42f) {
+                        dragMode = DragMode.ARROW_PAD
+                        dragStartX = x; dragStartY = y
+                        initialOffsetX = arrowPadX; initialOffsetY = arrowPadY
+                        return true
+                    }
+                    for ((dx,dy) in listOf(-1f to 0f, 1f to 0f, 0f to -1f, 0f to 1f)) {
+                        if (distance(x,y,arrowPadX + dx * 72f,arrowPadY + dy * 72f) < 45f) {
+                            point.x = (point.x + dx).coerceIn(0f,width.toFloat())
+                            point.y = (point.y + dy).coerceIn(0f,height.toFloat())
+                            invalidate(); return true
+                        }
+                    }
+                }
+                for (point in points.asReversed()) {
+                    if (distance(x,y,point.x,point.y) < 40f) {
+                        selectedLine = null; selectedHalo = null; selectedPoint = point
+                        if (isDoubleTap) { point.visible = !point.visible; dragMode = DragMode.NONE }
+                        else {
+                            dragMode = DragMode.POINT
+                            dragStartX = x; dragStartY = y
+                            initialOffsetX = point.x; initialOffsetY = point.y
+                        }
+                        invalidate(); return true
+                    }
+                }
                 if (isDoubleTap) {
                     for (v in lines) {
                         if (v.isHorizontal) continue
@@ -1093,6 +1106,7 @@ class RulerCanvasView(context: Context) : View(context) {
 
                 selectedLine = null
                 selectedHalo = null
+                selectedPoint = null
                 dragMode = DragMode.NONE
                 invalidate()
                 return false
@@ -1100,6 +1114,13 @@ class RulerCanvasView(context: Context) : View(context) {
 
             MotionEvent.ACTION_MOVE -> {
                 when (dragMode) {
+                    DragMode.POINT -> {
+                        selectedPoint?.let {
+                            it.x = (initialOffsetX + x - dragStartX).coerceIn(0f,width.toFloat())
+                            it.y = (initialOffsetY + y - dragStartY).coerceIn(0f,height.toFloat())
+                        }
+                        invalidate(); return true
+                    }
                     DragMode.LINE -> {
                         selectedLine?.let {
                             it.pos = if (it.isHorizontal) {
