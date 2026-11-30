@@ -1,3 +1,4 @@
+
 name: Build Android APK
 
 on:
@@ -20,10 +21,38 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Prepare Android project
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Install Android SDK
         run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Prepare Android project
+        working-directory: ${{ github.workspace }}
+        run: |
+          echo "Current directory:"
+          pwd
+          echo "Repository files:"
+          ls -la
+
+          SOURCE_FILE=$(find "$GITHUB_WORKSPACE" -type f -iname "MainActivity.kt" -print -quit)
+
+          if [ -z "$SOURCE_FILE" ]; then
+            echo "::error::MainActivity.kt not found"
+            exit 1
+          fi
+
+          echo "Source found: $SOURCE_FILE"
+
           mkdir -p app/src/main/java/com/pixel/ruler
-          cp MainActivity.kt app/src/main/java/com/pixel/ruler/MainActivity.kt
+          DEST="$GITHUB_WORKSPACE/app/src/main/java/com/pixel/ruler/MainActivity.kt"
+
+          if [ "$SOURCE_FILE" != "$DEST" ]; then
+            cp "$SOURCE_FILE" "$DEST"
+          fi
 
           cat << 'EOF' > settings.gradle
           rootProject.name = "PixelRuler"
@@ -65,10 +94,12 @@ jobs:
                   versionCode 1
                   versionName "1.0"
               }
+
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
+
               kotlinOptions {
                   jvmTarget = '17'
               }
@@ -83,9 +114,11 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+
               <application
                   android:label="PixelRuler"
                   android:theme="@android:style/Theme.Translucent.NoTitleBar">
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
@@ -94,6 +127,7 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
+
                   <service
                       android:name=".OverlayService"
                       android:exported="false"/>
@@ -102,12 +136,13 @@ jobs:
           EOF
 
       - name: Compile Debug APK
+        working-directory: ${{ github.workspace }}
         run: |
-          gradle wrapper --gradle-version 8.5
-          ./gradlew assembleDebug
+          gradle assembleDebug --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: PixelRuler-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
