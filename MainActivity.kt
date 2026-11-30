@@ -169,6 +169,9 @@ class OverlayService : Service() {
 
     private fun setupCanvas() {
         canvasView = RulerCanvasView(this)
+        canvasView.haloStrength = prefs.getInt("halo_strength", 30)
+        canvasView.spotlightEnabled = prefs.getBoolean("spotlight_enabled", false)
+        canvasView.spotlightStrength = prefs.getInt("spotlight_strength", 25)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -213,6 +216,7 @@ class OverlayService : Service() {
             btn.text = "Tactile: OFF"
             btn.background = createRoundedBg(Color.parseColor("#66475569"), 20f)
         }
+        canvasParams.alpha = if (isUnderneathTouchOn && Build.VERSION.SDK_INT >= 31) 0.8f else 1f
         wm.updateViewLayout(canvasView, canvasParams)
         canvasView.showArrows = !isUnderneathTouchOn
         canvasView.invalidate()
@@ -452,6 +456,31 @@ class OverlayService : Service() {
         layout.addView(lblHalo)
         layout.addView(spinHalo)
 
+        fun addSlider(label: String, maximum: Int, initial: Int): SeekBar {
+            val caption = TextView(this)
+            layout.addView(caption)
+            return SeekBar(this).apply {
+                max = maximum
+                progress = initial.coerceIn(0, maximum)
+                caption.text = "$label : $progress %"
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                        caption.text = "$label : $value %"
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+                layout.addView(this)
+            }
+        }
+        val haloStrength = addSlider("Intensité des halos", 100, canvasView.haloStrength)
+        val spotlight = Switch(this).apply {
+            text = "Assombrir autour des halos"
+            isChecked = canvasView.spotlightEnabled
+        }
+        layout.addView(spotlight)
+        val spotlightStrength = addSlider("Assombrissement", 80, canvasView.spotlightStrength)
+
         val dialog = AlertDialog.Builder(this)
             .setTitle("Paramètres de précision")
             .setView(scroll)
@@ -471,8 +500,14 @@ class OverlayService : Service() {
                     .putInt("color_h", chosenH)
                     .putInt("color_v", chosenV)
                     .putInt("color_halo", chosenHalo)
+                    .putInt("halo_strength", haloStrength.progress)
+                    .putBoolean("spotlight_enabled", spotlight.isChecked)
+                    .putInt("spotlight_strength", spotlightStrength.progress)
                     .apply()
 
+                canvasView.haloStrength = haloStrength.progress
+                canvasView.spotlightEnabled = spotlight.isChecked
+                canvasView.spotlightStrength = spotlightStrength.progress
                 canvasView.baseW = newW
                 canvasView.baseH = newH
                 for (line in canvasView.lines) {
@@ -488,13 +523,13 @@ class OverlayService : Service() {
             .setNegativeButton("Annuler", null)
             .create()
 
-        dialog.show()
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             WindowManager.LayoutParams.TYPE_PHONE
         }
         dialog.window?.setType(type)
+        dialog.show()
     }
 
     private fun cleanupAndStop() {
@@ -547,6 +582,13 @@ class RulerCanvasView(context: Context) : View(context) {
     var selectedLine: RulerLine? = null
     var selectedHalo: SpotHalo? = null
     var showArrows = true
+    var haloStrength = 30
+    var spotlightEnabled = false
+    var spotlightStrength = 25
+    private val shadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+    }
     var baseW = 1080
     var baseH = 2400
     var screenW = 1080
@@ -714,6 +756,23 @@ class RulerCanvasView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
+        if (spotlightEnabled && spotlightStrength > 0 && halos.isNotEmpty()) {
+            val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+            shadePaint.color = Color.argb(spotlightStrength.coerceIn(0, 80) * 255 / 100, 0, 0, 0)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shadePaint)
+            for (halo in halos) {
+                val radius = halo.radius.coerceAtLeast(1f)
+                cutPaint.shader = RadialGradient(
+                    halo.x, halo.y, radius * 1.18f,
+                    intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.85f, 1f), Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(halo.x, halo.y, radius * 1.18f, cutPaint)
+            }
+            cutPaint.shader = null
+            canvas.restoreToCount(layer)
+        }
+
         for (halo in halos) {
             val r = halo.radius
             val c = halo.color
@@ -726,13 +785,13 @@ class RulerCanvasView(context: Context) : View(context) {
                 halo.y,
                 r,
                 intArrayOf(
-                    Color.argb(28, rComp, gComp, bComp),
-                    Color.argb(55, rComp, gComp, bComp),
-                    Color.argb(150, rComp, gComp, bComp),
-                    Color.argb(45, rComp, gComp, bComp),
+                    Color.argb(0 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
+                    Color.argb(20 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
+                    Color.argb(85 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
+                    Color.argb(25 * haloStrength.coerceIn(0, 100) / 100, rComp, gComp, bComp),
                     Color.argb(0, rComp, gComp, bComp)
                 ),
-                floatArrayOf(0f, 0.58f, 0.78f, 0.91f, 1f),
+                floatArrayOf(0f, 0.40f, 0.70f, 0.88f, 1f),
                 Shader.TileMode.CLAMP
             )
             haloPaint.shader = shader
