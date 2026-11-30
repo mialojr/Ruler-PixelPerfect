@@ -202,6 +202,11 @@ class RulerCanvasView(ctx:Context):View(ctx){
     var selected:Any?=null
     var baseW=1080;var baseH=2400;var intensity=6;var feather=90;var dim=25;var spotlight=false;var radius=150f;var controls=true
     private val p=Paint(Paint.ANTI_ALIAS_FLAG);private val text=Paint(Paint.ANTI_ALIAS_FLAG).apply{textSize=23f;isFakeBoldText=true}
+    private val haloOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.RED
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * resources.displayMetrics.density
+    }
     private val cut=Paint(Paint.ANTI_ALIAS_FLAG).apply{xfermode=PorterDuffXfermode(PorterDuff.Mode.DST_OUT)}
     private val positions=FloatArray(65){it/64f}
     private var padX=0f;private var padY=0f
@@ -229,6 +234,11 @@ class RulerCanvasView(ctx:Context):View(ctx){
             cut.shader=null;c.restoreToCount(layer)
         }
         for(h in halos){if(intensity>0 && !(spotlight && h.color==Color.BLACK)){p.color=Color.WHITE;p.shader=gradient(h,h.color,intensity*255/100);c.drawCircle(h.x,h.y,h.radius,p);p.shader=null};if(controls&&selected===h)circle(c,h.x+h.radius*.78f,h.y,9f,0x99FFFFFF.toInt())}
+        if (controls) {
+            for (h in halos) {
+                c.drawCircle(h.x, h.y, h.radius, haloOutline)
+            }
+        }
         for(l in lines){p.color=l.color;p.strokeWidth=1f;p.isAntiAlias=false;if(l.horizontal)c.drawLine(0f,l.pos,width.toFloat(),l.pos,p)else c.drawLine(l.pos,0f,l.pos,height.toFloat(),p);p.isAntiAlias=true}
         for((v,h) in pairs()){val s=state(v,h);if(!s.visible)continue;val label=caption(v,h);val r=badge(v.pos,h.pos,label,s.dx,s.dy);p.color=0x88FFFFFF.toInt();p.strokeWidth=1f;c.drawLine(v.pos,h.pos,v.pos.coerceIn(r.left,r.right),h.pos.coerceIn(r.top,r.bottom),p);drawBadge(c,r,label,v.color,h.color)}
         for(pt in points){circle(c,pt.x,pt.y,7f,Color.WHITE);if(pt.visible){val s="X:${xcoord(pt.x)} Y:${ycoord(pt.y)}";drawBadge(c,badge(pt.x,pt.y,s),s,Color.WHITE,Color.WHITE)}}
