@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout repository
@@ -26,18 +26,9 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK
-        run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
-
       - name: Prepare Android project
         working-directory: ${{ github.workspace }}
         run: |
-          echo "Current directory:"
-          pwd
           echo "Repository files:"
           ls -la
 
@@ -47,8 +38,6 @@ jobs:
             echo "::error::MainActivity.kt not found"
             exit 1
           fi
-
-          echo "Source found: $SOURCE_FILE"
 
           mkdir -p app/src/main/java/com/pixel/ruler
           DEST="$GITHUB_WORKSPACE/app/src/main/java/com/pixel/ruler/MainActivity.kt"
@@ -137,6 +126,12 @@ jobs:
               </application>
           </manifest>
           EOF
+
+      - name: Check Android SDK
+        run: |
+          echo "Android SDK: $ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms"
+          ls "$ANDROID_HOME/build-tools"
 
       - name: Compile Debug APK
         working-directory: ${{ github.workspace }}
