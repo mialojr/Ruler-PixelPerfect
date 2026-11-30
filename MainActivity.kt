@@ -45,7 +45,7 @@ class OverlayService : Service() {
     private lateinit var pp: WindowManager.LayoutParams
     private lateinit var panel: LinearLayout
     private lateinit var buttons: LinearLayout
-    private var dialog: AlertDialog? = null
+    private var settingsPanel: View? = null
     private var right = true
     private var through = false
     private var nextId = 1
@@ -108,7 +108,7 @@ class OverlayService : Service() {
         button("+ V") { addLine(false,(sw*.35f+ruler.lines.size*40).coerceAtMost(sw-20f)) }
         button("+ Halo") {
             val o = ruler.halos.size*35f
-            val h = SpotHalo((sw*.5f+o).coerceAtMost(sw-20f),(sh*.5f+o).coerceAtMost(sh-20f),ruler.radius,prefs.getInt("color_halo",0xFFFFEA00.toInt()))
+            val h = SpotHalo((sw*.5f+o).coerceAtMost(sw-20f),(sh*.5f+o).coerceAtMost(sh-20f),ruler.radius,prefs.getInt("color_halo_live",Color.BLACK))
             ruler.halos.add(h); ruler.selected=h; ruler.invalidate()
         }
         button("+ Point") {
@@ -133,56 +133,70 @@ class OverlayService : Service() {
         prefs.edit().putInt("base_w",ruler.baseW).putInt("base_h",ruler.baseH).putInt("halo_intensity",ruler.intensity).putInt("halo_feather",ruler.feather).putInt("spotlight_intensity",ruler.dim).putBoolean("spotlight_enabled",ruler.spotlight).putFloat("halo_radius",ruler.radius).apply()
     }
     private fun settings(done: ()->Unit) {
-        if(dialog?.isShowing == true) return
-        try {
-            val ctx = ContextThemeWrapper(this,android.R.style.Theme_Material_Light_Dialog_Alert)
-            val scroll = ScrollView(ctx)
-            val box = LinearLayout(ctx).apply { orientation=LinearLayout.VERTICAL; setPadding(32,16,32,24) }
-            scroll.addView(box)
-            fun label(s:String) = TextView(ctx).apply { text=s; textSize=14f; setPadding(0,16,0,4); box.addView(this) }
-            fun number(s:String,n:Int): EditText { label(s); return EditText(ctx).apply { inputType=InputType.TYPE_CLASS_NUMBER; setSingleLine(true); setText(n.toString()); box.addView(this) } }
-            val w=number("Largeur de référence (px)",ruler.baseW)
-            val h=number("Hauteur de référence (px)",ruler.baseH)
-            var ch=prefs.getInt("color_h",0xFFFF1744.toInt())
-            var cv=prefs.getInt("color_v",0xFF00E5FF.toInt())
-            var cc=prefs.getInt("color_halo",0xFFFFEA00.toInt())
-            fun colors(s:String,c:Int,change:(Int)->Unit) {
-                label(s); val entries=RulerCanvasView.palette.entries.toList(); var i=entries.indexOfFirst{it.value==c}.coerceAtLeast(0)
-                val b=Button(ctx); fun refresh(){ b.text=entries[i].key; b.background=bg(entries[i].value); b.setTextColor(if(Color.green(entries[i].value)>150) Color.BLACK else Color.WHITE) }
-                b.isAllCaps=false; refresh(); b.setOnClickListener { i=(i+1)%entries.size; refresh(); change(entries[i].value) }; box.addView(b)
+        settingsPanel?.let { wm.removeView(it); settingsPanel=null; return }
+        val ctx = ContextThemeWrapper(this, android.R.style.Theme_Material)
+        val density=resources.displayMetrics.density
+        fun dp(n:Int)=(n*density).toInt()
+        val root=LinearLayout(ctx).apply { orientation=LinearLayout.VERTICAL; background=bg(0xE6222222.toInt()); setPadding(dp(8),dp(4),dp(8),dp(8)) }
+        val lp=WindowManager.LayoutParams(minOf(dp(240),sw),-2,type(),WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.LEFT; x=0; y=dp(35) }
+        val header=LinearLayout(ctx).apply { orientation=LinearLayout.HORIZONTAL }
+        root.addView(header)
+        val handle=TextView(ctx).apply { text="Réglages  ↕"; setTextColor(Color.WHITE); setPadding(dp(8),dp(12),0,dp(12)) }
+        header.addView(handle,LinearLayout.LayoutParams(0,-2,1f))
+        var sx=0f; var sy=0f; var ox=0; var oy=0
+        handle.setOnTouchListener { _,e -> when(e.actionMasked){
+            MotionEvent.ACTION_DOWN -> {sx=e.rawX;sy=e.rawY;ox=lp.x;oy=lp.y;true}
+            MotionEvent.ACTION_MOVE -> {lp.x=(ox+e.rawX-sx).toInt().coerceIn(0,(sw-root.width).coerceAtLeast(0));lp.y=(oy+e.rawY-sy).toInt().coerceIn(0,(sh-root.height).coerceAtLeast(0));wm.updateViewLayout(root,lp);true}
+            else -> true
+        } }
+        header.addView(Button(ctx).apply { text="×"; setOnClickListener { settingsPanel=null;wm.removeView(root) } },LinearLayout.LayoutParams(dp(48),dp(44)))
+        val scroll=ScrollView(ctx); root.addView(scroll,LinearLayout.LayoutParams(-1,minOf(dp(400),sh/2)))
+        val box=LinearLayout(ctx).apply { orientation=LinearLayout.VERTICAL };scroll.addView(box)
+        fun label(s:String)=TextView(ctx).apply { text=s;setTextColor(Color.WHITE);textSize=12f;box.addView(this) }
+        fun update(){save();ruler.invalidate();done()}
+        fun slider(s:String,n:Int,min:Int,max:Int,suffix:String="%",change:(Int)->Unit){
+            val l=label("$s : $n$suffix")
+            box.addView(SeekBar(ctx).apply { this.max=max-min;progress=(n-min).coerceIn(0,this.max);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                override fun onProgressChanged(b:SeekBar?,p:Int,user:Boolean){val v=p+min;l.text="$s : $v$suffix";change(v);update()}
+                override fun onStartTrackingTouch(b:SeekBar?){}
+                override fun onStopTrackingTouch(b:SeekBar?){}
+            }) })
+        }
+        fun colors(title:String,key:String,default:Int,change:(Int)->Unit){
+            label(title);val row=LinearLayout(ctx);box.addView(row)
+            val entries=RulerCanvasView.palette.entries.toList()
+            val picker=Spinner(ctx);picker.adapter=ArrayAdapter(ctx,android.R.layout.simple_spinner_dropdown_item,entries.map{it.key});row.addView(picker,LinearLayout.LayoutParams(-1,-2))
+            picker.setSelection(entries.indexOfFirst{it.value==prefs.getInt(key,default)}.coerceAtLeast(0))
+            picker.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                override fun onNothingSelected(parent:AdapterView<*>?){}
+                override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){val c=entries[position].value;prefs.edit().putInt(key,c).apply();change(c);update()}
             }
-            colors("Couleur H",ch){ch=it}; colors("Couleur V",cv){cv=it}; colors("Couleur halo",cc){cc=it}
-            val oldI=ruler.intensity; val oldF=ruler.feather; val oldD=ruler.dim; val oldS=ruler.spotlight; val oldR=ruler.radius
-            val oldSizes=ruler.halos.map{it to it.radius}
-            fun slider(s:String,n:Int,min:Int,max:Int,suffix:String="%",change:(Int)->Unit) {
-                val l=label("$s : $n$suffix")
-                val seek=SeekBar(ctx).apply { this.max=max-min; progress=(n-min).coerceIn(0,this.max) }
-                seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(b:SeekBar?,p:Int,user:Boolean){ val v=p+min; l.text="$s : $v$suffix"; change(v); ruler.invalidate() }
-                    override fun onStartTrackingTouch(b:SeekBar?){}
-                    override fun onStopTrackingTouch(b:SeekBar?){}
-                }); box.addView(seek)
-            }
-            slider("Intensité halo",oldI,0,50){ruler.intensity=it}
-            slider("Fondu",oldF,10,100){ruler.feather=it}
-            slider("Rayon",oldR.toInt(),50,650," px"){ruler.radius=it.toFloat(); (ruler.selected as? SpotHalo)?.radius=it.toFloat()}
-            box.addView(Switch(ctx).apply { text="Spotlight"; isChecked=oldS; setOnCheckedChangeListener{_,v->ruler.spotlight=v;ruler.invalidate()} })
-            slider("Assombrissement",oldD,0,70){ruler.dim=it}
-            var saved=false
-            val d=AlertDialog.Builder(ctx).setTitle("Pixel Ruler — Paramètres").setView(scroll).setPositiveButton("Enregistrer"){_,_->
-                ruler.baseW=(w.text.toString().toIntOrNull()?:sw).coerceAtLeast(1); ruler.baseH=(h.text.toString().toIntOrNull()?:sh).coerceAtLeast(1)
-                ruler.lines.forEach{it.color=if(it.horizontal)ch else cv}; if(cc!=prefs.getInt("color_halo",0xFFFFEA00.toInt())) ruler.halos.forEach{it.color=cc}
-                prefs.edit().putInt("color_h",ch).putInt("color_v",cv).putInt("color_halo",cc).apply(); save(); saved=true; ruler.invalidate(); done()
-            }.setNegativeButton("Annuler",null).create()
-            d.setOnDismissListener { if(!saved){ruler.intensity=oldI;ruler.feather=oldF;ruler.dim=oldD;ruler.spotlight=oldS;ruler.radius=oldR;oldSizes.forEach{it.first.radius=it.second};ruler.invalidate()};dialog=null }
-            d.window?.setType(type()); d.window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); dialog=d; d.show(); d.window?.setLayout((sw*.9f).toInt(),-2)
-        } catch(e:Exception){dialog=null;Toast.makeText(this,"Erreur paramètres : ${e.message}",Toast.LENGTH_LONG).show()}
+        }
+        colors("Couleur halo","color_halo_live",Color.BLACK){c->ruler.halos.forEach{it.color=c}}
+        slider("Intensité",ruler.intensity,0,50){ruler.intensity=it}
+        slider("Fondu",ruler.feather,10,100){ruler.feather=it}
+        slider("Rayon",ruler.radius.toInt(),50,650," px"){ruler.radius=it.toFloat();val selected=ruler.selected as? SpotHalo;if(selected!=null)selected.radius=ruler.radius else ruler.halos.forEach{h->h.radius=ruler.radius}}
+        box.addView(Switch(ctx).apply {text="Spotlight";isChecked=ruler.spotlight;setOnCheckedChangeListener{_,v->ruler.spotlight=v;update()}})
+        slider("Assombrissement",ruler.dim,0,70){ruler.dim=it}
+        colors("Couleur H","color_h",0xFFFF1744.toInt()){c->ruler.lines.filter{it.horizontal}.forEach{it.color=c}}
+        colors("Couleur V","color_v",0xFF00E5FF.toInt()){c->ruler.lines.filter{!it.horizontal}.forEach{it.color=c}}
+        fun reference(title:String,current:Int,change:(Int)->Unit){
+            label(title);box.addView(Button(ctx).apply {text=current.toString();setOnClickListener {
+                val field=EditText(ctx).apply {inputType=InputType.TYPE_CLASS_NUMBER};field.setText(this.text.toString())
+                val d=AlertDialog.Builder(ctx).setTitle(title).setView(field).setPositiveButton("OK"){_,_->field.text.toString().toIntOrNull()?.takeIf{it>0}?.let{v->change(v);this.text=v.toString();update()}}.setNegativeButton("Annuler",null).create()
+                d.window?.setType(type());d.show()
+            }})
+        }
+        reference("Largeur de référence",ruler.baseW){ruler.baseW=it}
+        reference("Hauteur de référence",ruler.baseH){ruler.baseH=it}
+        wm.addView(root,lp);settingsPanel=root
     }
-    override fun onDestroy(){dialog?.dismiss();if(::ruler.isInitialized)runCatching{wm.removeViewImmediate(ruler)};if(::panel.isInitialized)runCatching{wm.removeViewImmediate(panel)};super.onDestroy()}
+
+    override fun onDestroy(){settingsPanel?.let{runCatching{wm.removeViewImmediate(it)}};if(::ruler.isInitialized)runCatching{wm.removeViewImmediate(ruler)};if(::panel.isInitialized)runCatching{wm.removeViewImmediate(panel)};super.onDestroy()}
 }
 
 class RulerCanvasView(ctx:Context):View(ctx){
-    companion object { val palette=linkedMapOf("Rouge" to 0xFFFF1744.toInt(),"Cyan" to 0xFF00E5FF.toInt(),"Vert" to 0xFF00E676.toInt(),"Jaune" to 0xFFFFEA00.toInt(),"Magenta" to 0xFFFF00E5.toInt(),"Orange" to 0xFFFF6D00.toInt(),"Bleu" to 0xFF2979FF.toInt(),"Violet" to 0xFFD500F9.toInt(),"Rose" to 0xFFFF4081.toInt(),"Turquoise" to 0xFF1DE9B6.toInt(),"Citron" to 0xFFC6FF00.toInt(),"Corail" to 0xFFFF5252.toInt(),"Blanc" to Color.WHITE,"Noir" to 0xFF111111.toInt()) }
+    companion object { val palette=linkedMapOf("Rouge" to 0xFFFF1744.toInt(),"Cyan" to 0xFF00E5FF.toInt(),"Vert" to 0xFF00E676.toInt(),"Jaune" to 0xFFFFEA00.toInt(),"Magenta" to 0xFFFF00E5.toInt(),"Orange" to 0xFFFF6D00.toInt(),"Bleu" to 0xFF2979FF.toInt(),"Violet" to 0xFFD500F9.toInt(),"Rose" to 0xFFFF4081.toInt(),"Turquoise" to 0xFF1DE9B6.toInt(),"Citron" to 0xFFC6FF00.toInt(),"Corail" to 0xFFFF5252.toInt(),"Blanc" to Color.WHITE,"Noir" to Color.BLACK) }
     val lines=mutableListOf<RulerLine>(); val points=mutableListOf<RulerPoint>(); val halos=mutableListOf<SpotHalo>()
     private val crossings=mutableMapOf<CrossingKey,CrossingState>()
     var selected:Any?=null
@@ -214,7 +228,7 @@ class RulerCanvasView(ctx:Context):View(ctx){
             for(h in halos){cut.shader=gradient(h,Color.BLACK,255);c.drawCircle(h.x,h.y,h.radius,cut)}
             cut.shader=null;c.restoreToCount(layer)
         }
-        for(h in halos){if(intensity>0){p.color=Color.WHITE;p.shader=gradient(h,h.color,intensity*255/100);c.drawCircle(h.x,h.y,h.radius,p);p.shader=null};if(controls&&selected===h)circle(c,h.x+h.radius*.78f,h.y,9f,0x99FFFFFF.toInt())}
+        for(h in halos){if(intensity>0 && !(spotlight && h.color==Color.BLACK)){p.color=Color.WHITE;p.shader=gradient(h,h.color,intensity*255/100);c.drawCircle(h.x,h.y,h.radius,p);p.shader=null};if(controls&&selected===h)circle(c,h.x+h.radius*.78f,h.y,9f,0x99FFFFFF.toInt())}
         for(l in lines){p.color=l.color;p.strokeWidth=1f;p.isAntiAlias=false;if(l.horizontal)c.drawLine(0f,l.pos,width.toFloat(),l.pos,p)else c.drawLine(l.pos,0f,l.pos,height.toFloat(),p);p.isAntiAlias=true}
         for((v,h) in pairs()){val s=state(v,h);if(!s.visible)continue;val label=caption(v,h);val r=badge(v.pos,h.pos,label,s.dx,s.dy);p.color=0x88FFFFFF.toInt();p.strokeWidth=1f;c.drawLine(v.pos,h.pos,v.pos.coerceIn(r.left,r.right),h.pos.coerceIn(r.top,r.bottom),p);drawBadge(c,r,label,v.color,h.color)}
         for(pt in points){circle(c,pt.x,pt.y,7f,Color.WHITE);if(pt.visible){val s="X:${xcoord(pt.x)} Y:${ycoord(pt.y)}";drawBadge(c,badge(pt.x,pt.y,s),s,Color.WHITE,Color.WHITE)}}
